@@ -568,3 +568,93 @@ just mobile-dev
 - [ARCHITECTURE.md](ARCHITECTURE.md) — system design and component relationships
 - [RELEASING.md](RELEASING.md) — release process: `release-desktop`, `release-relay`, `release-mobile`, auto-tag, internal builds
 - [README.md](README.md) — project overview and quick start
+
+---
+
+## Cursor Cloud specific instructions
+
+These notes cover non-obvious startup/run caveats for the Cursor Cloud VM
+(Ubuntu 24.04 inside a firecracker microVM). The standard dev flow in
+[Getting Started](#getting-started) (`just setup`, `just relay`, `just dev`)
+works once the caveats below are handled. The startup update script only runs
+`pnpm install`; everything else here is done per-session by the agent.
+
+### Docker must be started manually, and compose needs a memory-limit override
+
+Docker is installed but **not running at session start** (there is no systemd).
+Start the daemon once per session, backgrounded (e.g. in a tmux session), then
+make the socket usable by the `ubuntu` user:
+
+```bash
+sudo dockerd >/tmp/dockerd.log 2>&1 &   # leave running
+sudo chmod 666 /var/run/docker.sock     # re-run after every dockerd (re)start
+```
+
+**Critical cgroup caveat:** this VM's cgroup v2 root is a *threaded* cgroup
+root, so the kernel refuses to delegate the `memory`/`io` controllers. Any
+container that requests a memory limit fails at start with:
+
+```
+runc create failed: ... cannot enter cgroupv2 "/sys/fs/cgroup/docker"
+with domain controllers -- it is in threaded mode
+```
+
+`docker-compose.yml` sets `deploy.resources.limits.memory` on every
+long-running service, so `docker compose up` / `just setup` / `just relay`
+fail until those limits are removed. Fix it with a **local, uncommitted**
+`docker-compose.override.yml` in the repo root (Compose auto-merges it; keep it
+uncommitted so local-dev memory caps are unchanged for everyone else):
+
+```yaml
+services:
+  postgres: { deploy: !reset null }
+  redis: { deploy: !reset null }
+  minio: { deploy: !reset null }
+  keycloak: { deploy: !reset null }
+  adminer: { deploy: !reset null }
+  prometheus: { deploy: !reset null }
+```
+
+With that file present, `just setup` and `just relay`/`just dev` work normally.
+Containers with no memory limit (and plain `docker run` without `--memory`)
+start fine without the override. Required services for the relay are
+`postgres`, `redis`, and `minio` (the relay's git object-store probe writes to
+MinIO on startup; `minio-init` creates the `buzz-media` bucket).
+
+### Running the product end to end
+
+Standard commands (see [Getting Started](#getting-started) and
+`crates/buzz-cli/TESTING.md`): `just relay` starts the relay at
+`ws://localhost:3000` (health/readiness on `:8080/_readiness`). The relay runs
+in dev mode with `BUZZ_REQUIRE_AUTH_TOKEN=false`, so a CLI identity only needs
+a keypair — mint one with `cargo run -p buzz-admin -- generate-key` (note:
+`buzz-admin` has no `mint-token` subcommand; the CLI TESTING.md is stale on
+that point). Then exercise the stack over the HTTP bridge:
+
+```bash
+export BUZZ_RELAY_URL="http://localhost:3000"
+export BUZZ_PRIVATE_KEY="<secret from generate-key>"
+./target/release/buzz channels create --name hello --type stream --visibility open
+./target/release/buzz messages send --channel <uuid> --content "hi"
+```
+
+`just dev` (full Tauri desktop app) needs a native windowing stack that isn't
+present headlessly. To render/verify the desktop UI, use the mock-bridge
+screenshot tooling (`just desktop-screenshot --name home`); it needs the
+Playwright browser once: `cd desktop && pnpm exec playwright install chromium`.
+
+### System packages for the full Rust lint/test gate
+
+`cargo clippy --workspace --all-targets` and `just test`/`test-unit` pull in a
+target that builds `openssl-sys`, which needs system OpenSSL headers. Install
+once: `sudo apt-get install -y pkg-config libssl-dev`. (The relay and
+`buzz-cli` themselves use rustls and build without it.)
+
+### Known pre-existing test failure (not an environment issue)
+
+`buzz-db` unit test `replica_fence::tests::fence_starts_closed_and_opens_on_advance`
+fails on this VM: it compares a microsecond-truncated stored timestamp against
+the original nanosecond `Utc::now()`, so it fails on any host whose clock has
+sub-microsecond resolution (Linux). The other unit suites pass. This is a
+latent test bug, unrelated to environment setup — do not "fix" it as part of
+env work.
