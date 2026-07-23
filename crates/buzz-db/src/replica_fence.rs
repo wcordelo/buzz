@@ -521,7 +521,11 @@ mod tests {
         assert!(fence.verified_through().is_none(), "must start closed");
         assert!(!fence.covers(Utc::now() - chrono::Duration::days(365)));
 
-        let ts = Utc::now();
+        // Fence state is stored as unix micros; align the fixture so the
+        // round-trip through advance → verified_through is exact on hosts
+        // whose clock has sub-microsecond resolution (Linux CLOCK_REALTIME).
+        let ts = DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
+            .expect("Utc::now micros are always a valid DateTime");
         fence.advance(ts);
         assert_eq!(fence.verified_through(), Some(ts));
         assert!(fence.covers(ts - chrono::Duration::seconds(1)));

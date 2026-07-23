@@ -650,11 +650,10 @@ target that builds `openssl-sys`, which needs system OpenSSL headers. Install
 once: `sudo apt-get install -y pkg-config libssl-dev`. (The relay and
 `buzz-cli` themselves use rustls and build without it.)
 
-### Known pre-existing test failure (not an environment issue)
+### Known pre-existing test note
 
 `buzz-db` unit test `replica_fence::tests::fence_starts_closed_and_opens_on_advance`
-fails on this VM: it compares a microsecond-truncated stored timestamp against
-the original nanosecond `Utc::now()`, so it fails on any host whose clock has
-sub-microsecond resolution (Linux). The other unit suites pass. This is a
-latent test bug, unrelated to environment setup — do not "fix" it as part of
-env work.
+used to compare a microsecond-truncated fence value against the original
+nanosecond `Utc::now()`, which failed on hosts with sub-microsecond clocks.
+That assertion now aligns the fixture to microsecond precision (the fence's
+storage unit); if it regresses, check that round-trip first.

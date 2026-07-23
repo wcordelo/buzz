@@ -73,6 +73,19 @@ env:
   # variable to override (e.g., for forks that want to push to their own
   # namespace without forking this file).
   IMAGE_NAME: ${{ vars.GHCR_IMAGE != '' && vars.GHCR_IMAGE || 'ghcr.io/block/buzz' }}
+  # Publish to GHCR only when we own the destination registry. The default
+  # IMAGE_NAME points at ghcr.io/block/buzz, which forks cannot push to
+  # (GITHUB_TOKEN is scoped to the fork). Forks that set GHCR_IMAGE to their
+  # own namespace opt back into publishing; everyone else builds without push
+  # so main-branch CI stays green.
+  PUBLISH_RELAY: ${{ github.event_name != 'pull_request' && (github.repository_owner == 'block' || vars.GHCR_IMAGE != '') }}
+  # Push-gateway image is hardcoded to ghcr.io/block/buzz-push-gateway (no
+  # fork override today) — only publish from the canonical owner.
+  PUBLISH_PUSH_GATEWAY: ${{ github.event_name != 'pull_request' && github.repository_owner == 'block' }}
+  # Registry cache writes need the same ownership as publish, but also stay
+  # enabled for same-repo PRs (cache warming) — matching the prior condition.
+  WRITE_RELAY_CACHE: ${{ (github.repository_owner == 'block' || vars.GHCR_IMAGE != '') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+  WRITE_PUSH_GATEWAY_CACHE: ${{ github.repository_owner == 'block' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
 jobs:
   build:
@@ -174,14 +187,14 @@ jobs:
           # Push by digest, not by tag — the merge job assembles the tags
           # into one multi-arch manifest. This is what makes the native-arm
           # matrix possible.
-          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH_RELAY }}
           cache-from: |
             type=registry,ref=${{ env.IMAGE_NAME }}-buildcache:${{ matrix.arch }}
           cache-to: |
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=registry,ref={0}-buildcache:{1},mode=max,compression=zstd', env.IMAGE_NAME, matrix.arch) || '' }}
+            ${{ env.WRITE_RELAY_CACHE == 'true' && format('type=registry,ref={0}-buildcache:{1},mode=max,compression=zstd', env.IMAGE_NAME, matrix.arch) || '' }}
 
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_RELAY == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -189,7 +202,7 @@ jobs:
           touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_RELAY == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: digests-${{ matrix.arch }}
@@ -199,7 +212,7 @@ jobs:
 
   merge:
     name: Merge multi-arch manifest
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.repository_owner == 'block' || vars.GHCR_IMAGE != '')
     runs-on: ubuntu-24.04
     needs: build
     timeout-minutes: 15
@@ -363,16 +376,16 @@ jobs:
           file: ./Dockerfile.push-gateway
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=ghcr.io/block/buzz-push-gateway,push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          outputs: type=image,name=ghcr.io/block/buzz-push-gateway,push-by-digest=true,name-canonical=true,push=${{ env.PUBLISH_PUSH_GATEWAY }}
           cache-from: type=registry,ref=ghcr.io/block/buzz-push-gateway-buildcache:${{ matrix.arch }}
-          cache-to: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('type=registry,ref=ghcr.io/block/buzz-push-gateway-buildcache:{0},mode=max,compression=zstd', matrix.arch) || '' }}
+          cache-to: ${{ env.WRITE_PUSH_GATEWAY_CACHE == 'true' && format('type=registry,ref=ghcr.io/block/buzz-push-gateway-buildcache:{0},mode=max,compression=zstd', matrix.arch) || '' }}
       - name: Export digest
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_PUSH_GATEWAY == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: mkdir -p /tmp/gateway-digests && touch "/tmp/gateway-digests/${DIGEST#sha256:}"
       - name: Upload digest
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH_PUSH_GATEWAY == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: gateway-digests-${{ matrix.arch }}
@@ -382,7 +395,7 @@ jobs:
 
   push-gateway-merge:
     name: Publish public push gateway image
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.repository_owner == 'block'
     runs-on: ubuntu-24.04
     needs: push-gateway-build
     timeout-minutes: 15
