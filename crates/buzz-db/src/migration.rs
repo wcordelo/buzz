@@ -561,7 +561,7 @@ mod tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 26);
+        assert_eq!(migrations.len(), 27);
         assert_eq!(migrations[0].version, 1);
         assert_eq!(&*migrations[0].description, "initial schema");
         assert!(migrations[0]
@@ -919,6 +919,22 @@ mod tests {
         assert!(heartbeat.contains("epoch"));
         assert!(heartbeat.contains("INSERT INTO replica_heartbeat (id) VALUES (1)"));
         assert!(heartbeat.contains("_operator_global_tables"));
+
+        // Scheduled-workflow schema repair is additive: it must not rewrite
+        // the checksum-frozen consolidated 0001, and it must repair both
+        // dependencies that are invisible to ordinary workflow API calls.
+        assert_eq!(migrations[26].version, 27);
+        let scheduler_repair = migrations[26].sql.as_str();
+        assert!(scheduler_repair
+            .contains("ALTER TABLE communities ADD COLUMN IF NOT EXISTS archived_at"));
+        assert!(scheduler_repair.contains("CREATE TABLE IF NOT EXISTS scheduled_workflow_fires"));
+        assert!(scheduler_repair.contains("ADD COLUMN IF NOT EXISTS workflow_run_id UUID"));
+        assert!(scheduler_repair
+            .contains("ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"));
+        assert!(scheduler_repair
+            .contains("CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduled_workflow_fires_claim_key"));
+        assert!(scheduler_repair.contains("scheduled_workflow_fires_workflow_fk"));
+        assert!(scheduler_repair.contains("scheduled_workflow_fires_run_fk"));
     }
 
     #[test]
@@ -1161,7 +1177,7 @@ mod tests {
         run_migrations(&pool)
             .await
             .expect("retry succeeds after operator repair");
-        assert_eq!(applied_versions(&pool).await.last().copied(), Some(26));
+        assert_eq!(applied_versions(&pool).await.last().copied(), Some(27));
     }
 
     #[tokio::test]
@@ -1283,5 +1299,65 @@ mod tests {
             search_expression.contains("ELSE NULL::tsvector"),
             "fresh installs must default non-allowlisted kinds to NULL: {search_expression}"
         );
+    }
+
+    /// The scheduler-only schema repair must recover a brownfield database
+    /// whose migration ledger says it is current but whose two scheduler
+    /// dependencies were omitted from the restored schema. This is ignored in
+    /// normal unit runs because it requires a real Postgres catalog.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn scheduler_schema_repair_recovers_missing_dependencies() {
+        let pool = connect_test_pool().await;
+        reset_public_schema(&pool).await;
+        MIGRATOR
+            .run_to(26, &pool)
+            .await
+            .expect("apply migrations through the pre-repair head");
+
+        sqlx::query("DROP TABLE scheduled_workflow_fires")
+            .execute(&pool)
+            .await
+            .expect("remove the missing scheduler claim table");
+        sqlx::query("ALTER TABLE communities DROP COLUMN archived_at")
+            .execute(&pool)
+            .await
+            .expect("remove the missing scheduler archive column");
+
+        run_migrations(&pool)
+            .await
+            .expect("scheduler repair migration should apply");
+
+        let claim_table_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = 'public' AND table_name = 'scheduled_workflow_fires')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("check scheduler claim table");
+        assert!(claim_table_exists);
+
+        let run_id_column_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = 'scheduled_workflow_fires' \
+               AND column_name = 'workflow_run_id')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("check scheduler run link column");
+        assert!(run_id_column_exists);
+
+        let archived_at_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = 'public' \
+               AND table_name = 'communities' \
+               AND column_name = 'archived_at')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("check community archive column");
+        assert!(archived_at_exists);
+        assert_eq!(applied_versions(&pool).await.last().copied(), Some(27));
     }
 }
