@@ -129,7 +129,7 @@ hooks` to re-install hooks after env changes. Before agents run Git or hooks,
 activate the repo's Hermit environment (`. ./bin/activate-hermit`); do not
 rewrite hook commands to compensate for an unconfigured shell `PATH`.
 
-**Commit with `git commit -s`.** The required **DCO Check** fails any PR with a commit missing a `Signed-off-by` trailer, and `just hooks` installs a `commit-msg` hook that adds it to commits you create locally (`git rebase` and `git cherry-pick` still need `--signoff`) — if you build commit commands programmatically, include `-s` every time. To repair a branch that already has unsigned commits: `git rebase --signoff main`, then force-push.
+**Commit with `git commit -s`.** The required **DCO Check** fails any PR with a commit missing a `Signed-off-by` trailer, and `just hooks` installs a `commit-msg` hook that adds it to commits you create locally (`git rebase` and `git cherry-pick` still need `--signoff`) — if you build commit commands programmatically, include `-s` every time. Repair an existing unsigned branch only when the task authorizes history rewrite and the branch is confirmed unpublished and unshared; then rebase with `--signoff` and push using the explicitly authorized remote update. Never force-push a published or shared branch.
 
 Additional rules:
 - No `unsafe` code
@@ -688,9 +688,8 @@ Standard commands (see [Getting Started](#getting-started) and
 `crates/buzz-cli/TESTING.md`): `just relay` starts the relay at
 `ws://localhost:3000` (health/readiness on `:8080/_readiness`). The relay runs
 in dev mode with `BUZZ_REQUIRE_AUTH_TOKEN=false`, so a CLI identity only needs
-a keypair — mint one with `cargo run -p buzz-admin -- generate-key` (note:
-`buzz-admin` has no `mint-token` subcommand; the CLI TESTING.md is stale on
-that point). Then exercise the stack over the HTTP bridge:
+a keypair — generate one with `cargo run -p buzz-admin -- generate-key`. Then
+exercise the stack over the HTTP bridge:
 
 ```bash
 export BUZZ_RELAY_URL="http://localhost:3000"

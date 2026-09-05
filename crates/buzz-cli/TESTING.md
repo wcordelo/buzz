@@ -53,32 +53,32 @@ The `.env` should have `BUZZ_REQUIRE_AUTH_TOKEN=false` for local dev.
 
 ---
 
-## 4. Mint Test Credentials
+## 4. Generate Test Credentials
 
-### Option A: buzz-admin (full scopes including admin)
+### Option A: buzz-admin keypair
 
-This mints a token with all CLI-relevant scopes (including `admin:channels`)
-via direct DB access. Use this for testing admin operations (archive,
-delete-channel, add/remove-channel-member).
+Generate a local keypair for development. The relay's local dev mode accepts
+the keypair when `BUZZ_REQUIRE_AUTH_TOKEN=false`. Admin operations still require
+the configured authorization path; this command does not mint an admin token.
 
 ```bash
-DATABASE_URL="${DATABASE_URL:?set DATABASE_URL for the local Buzz database}" \
-cargo run -p buzz-admin -- mint-token \
-  --name "cli-test" \
-  --scopes "messages:read,messages:write,channels:read,channels:write,users:read,users:write,files:read,files:write,admin:channels"
+cargo run -p buzz-admin -- generate-key
 ```
 
-This generates a keypair and prints:
-- **Private key (nsec)** — save for `BUZZ_PRIVATE_KEY` testing
+This generates a keypair and prints the private key. Save it only in the local
+environment used for testing.
 
 Export:
 
 ```bash
 export BUZZ_RELAY_URL="http://localhost:3000"
-export BUZZ_PRIVATE_KEY="nsec1..."   # from the mint output
+export BUZZ_PRIVATE_KEY="nsec1..."   # from the generate-key output
 ```
 
-### Scope reference
+### Scope reference for authenticated fixtures
+
+The relay accepts the self-mintable scopes below. Administrative scopes are
+shown for command coverage but require a separately provisioned admin token.
 
 | Scope | Self-mintable | Needed for |
 |-------|:---:|------------|
